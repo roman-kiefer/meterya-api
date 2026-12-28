@@ -167,3 +167,18 @@ func verifySecurityMail(t *testing.T, p *Pilot, schema, email, subject string, l
 		t.Fatal("missing negative-path log coverage")
 	}
 }
+
+func TestSecurityMessageHeaders(t *testing.T) {
+	const sender, recipient = "service@example.test", "user@example.test"
+	for _, input := range []string{"\r\nBcc: other@example.test", "\nInjected", "\rInjected", "\x00"} {
+		for _, args := range [][4]string{{sender + input, recipient, "Notice", ""}, {sender, recipient + input, "Notice", ""}, {sender, recipient, "Notice" + input, ""}, {sender, recipient, "Notice", "https://example.test/" + input}} {
+			if _, err := securityMessage(args[0], args[1], args[2], "Test", args[3]); err == nil {
+				t.Fatal("accepted invalid mail field")
+			}
+		}
+	}
+	msg, err := securityMessage(sender, recipient, "Notice", "Test", "https://example.test/")
+	if err != nil || !bytes.Contains(msg, []byte("\r\nTo: <user@example.test>\r\n")) {
+		t.Fatal("invalid recipient header")
+	}
+}

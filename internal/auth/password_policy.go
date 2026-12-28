@@ -2,9 +2,9 @@ package auth
 
 import (
 	"bufio"
-	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"meterya.local/api/internal/store"
 	"os"
 	"strings"
 	"unicode/utf8"
@@ -18,7 +18,7 @@ func (p *Pilot) LoadPasswordBlocklist(path string) error {
 		return err
 	}
 	defer f.Close()
-	blocked := make(map[[32]byte]struct{})
+	blocked := make(map[string]struct{})
 	scanner := bufio.NewScanner(f)
 	for scanner.Scan() {
 		line := strings.TrimSpace(scanner.Text())
@@ -32,7 +32,7 @@ func (p *Pilot) LoadPasswordBlocklist(path string) error {
 		if _, err = hex.Decode(digest[:], []byte(line)); err != nil {
 			return errors.New("invalid password blocklist digest")
 		}
-		blocked[digest] = struct{}{}
+		blocked[hex.EncodeToString(digest[:])] = struct{}{}
 	}
 	if err = scanner.Err(); err != nil {
 		return err
@@ -49,16 +49,21 @@ func (p *Pilot) acceptPassword(password, email, username string) bool {
 	if n < 15 || n > 128 || !utf8.ValidString(password) {
 		return false
 	}
-	if _, found := p.blocked[sha256.Sum256([]byte(password))]; found {
-		return false
-	}
+
 	// Compare whole values only. Keep the original bytes for Argon2id.
 	folded := strings.ToLower(strings.TrimSpace(password))
 	if folded == "" || strings.EqualFold(folded, email) || strings.EqualFold(folded, username) {
 		return false
 	}
-	if _, found := p.blocked[sha256.Sum256([]byte(folded))]; found {
-		return false
+	if len(p.blocked) != 0 {
+		if _, found := p.blocked[store.Hash(password)]; found {
+			return false
+		}
+		if folded != password {
+			if _, found := p.blocked[store.Hash(folded)]; found {
+				return false
+			}
+		}
 	}
 	for _, base := range []string{"password", "passwort", "meterya", "1234567890", "0123456789", "qwerty", "qwertz", "letmein", "abcdefghij", "abcdefghijklmnopqrstuvwxyz", "admin", "welcome", "iloveyou"} {
 		if strings.HasPrefix(strings.Repeat(base, 1+len(folded)/len(base)), folded) {

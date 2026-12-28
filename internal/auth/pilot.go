@@ -46,7 +46,7 @@ type Pilot struct {
 	ResetEnabled       bool
 	hashSlots          chan struct{}
 	loginHashes        sync.Map
-	blocked            map[[32]byte]struct{}
+	blocked            map[string]struct{}
 }
 
 // EnablePilot opts in exactly one existing subject and a separately bound

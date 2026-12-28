@@ -8,18 +8,22 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/mail"
 	"net/smtp"
+	"strings"
 	"time"
 
 	"meterya.local/api/internal/store"
 )
 
 func (p *Pilot) sendMail(address, subject, instructions, link string) error {
-	if !validMailbox(address) {
-		return net.InvalidAddrError("invalid pilot recipient")
+	message, err := securityMessage(p.delivery.From, address, subject, instructions, link)
+	if err != nil {
+		return err
 	}
 	cfg := p.delivery
 	host, _, err := net.SplitHostPort(cfg.Address)
+
 	if err != nil {
 		return err
 	}
@@ -57,10 +61,7 @@ func (p *Pilot) sendMail(address, subject, instructions, link string) error {
 	if err != nil {
 		return err
 	}
-	if link != "" {
-		instructions += "\r\n\r\n" + link + "\r\n\r\nIf you did not request this, ignore this message."
-	}
-	_, err = body.Write([]byte("From: Meterya <" + from + ">\r\nTo: " + address + "\r\nSubject: " + subject + "\r\nContent-Type: text/plain; charset=UTF-8\r\n\r\n" + instructions + "\r\n"))
+	_, err = body.Write(message)
 	if err != nil {
 		return err
 	}
@@ -149,4 +150,15 @@ func (p *Pilot) factorFlow(r *http.Request) (store.PilotFlow, string, error) {
 func (p *Pilot) resetDone(w http.ResponseWriter) {
 	p.auth.ClearSessionCookies(w)
 	pilotJSONResponse(w, 200, pilotView{Stage: "resetDone"})
+}
+
+func securityMessage(from, address, subject, instructions, link string) ([]byte, error) {
+	if !validMailbox(from) || !validMailbox(address) || strings.ContainsAny(subject+link, "\r\n\x00") {
+		return nil, errors.New("invalid security mail")
+	}
+	recipient := mail.Address{Address: address}
+	if link != "" {
+		instructions += "\r\n\r\n" + link + "\r\n\r\nIf you did not request this, ignore this message."
+	}
+	return []byte("From: Meterya <" + from + ">\r\nTo: " + recipient.String() + "\r\nSubject: " + subject + "\r\nContent-Type: text/plain; charset=UTF-8\r\n\r\n" + instructions + "\r\n"), nil
 }
