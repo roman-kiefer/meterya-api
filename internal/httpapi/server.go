@@ -91,7 +91,7 @@ func failure(w http.ResponseWriter, err error) {
 		status = 403
 	case "RESOURCE_NOT_FOUND":
 		status = 404
-	case "EXPORT_LIMIT_REACHED", "PHOTO_DRAFT_LIMIT", "PHOTO_OCR_BUSY", "BACKUP_BUSY":
+	case "EMAIL_LIMIT", "EXPORT_LIMIT_REACHED", "PHOTO_DRAFT_LIMIT", "PHOTO_OCR_BUSY", "BACKUP_BUSY":
 		status = 429
 	case "BACKUP_TOO_LARGE", "PHOTO_TOO_LARGE":
 		status = 413
@@ -99,7 +99,7 @@ func failure(w http.ResponseWriter, err error) {
 		status = 409
 	case "INTERNAL_ERROR":
 		status = 500
-		slog.Error("request failed", "error", err)
+		slog.Error("request failed", "code", code)
 	}
 	write(w, status, map[string]string{"code": code})
 }
@@ -205,21 +205,42 @@ func (s *Server) Handler() http.Handler {
 		}
 		write(w, 200, map[string]string{"status": "ok"})
 	})
-	mux.HandleFunc("GET /auth/login", s.Auth.Login)
-	mux.HandleFunc("GET /auth/callback", s.Auth.Callback)
-	mux.HandleFunc("GET /auth/profile", s.guard(func(w http.ResponseWriter, r *http.Request, _ store.Session) error {
+	if s.Auth != nil && s.Auth.LocalOnly {
+		mux.Handle("GET /auth/login", http.RedirectHandler("/pilot", http.StatusSeeOther))
+	} else {
+		mux.HandleFunc("GET /auth/login", s.Auth.Login)
+		mux.HandleFunc("GET /auth/callback", s.Auth.Callback)
+	}
+	if s.Auth != nil && s.Auth.Pilot != nil {
+		s.Auth.Pilot.Register(mux)
+	}
+	mux.HandleFunc("GET /auth/profile", s.guard(func(w http.ResponseWriter, r *http.Request, session store.Session) error {
 		http.Redirect(w, r, "/profile", http.StatusSeeOther)
 		return nil
 	}))
-	mux.HandleFunc("GET /auth/profile/security", s.guard(func(w http.ResponseWriter, r *http.Request, _ store.Session) error { return s.Auth.Profile(w, r) }))
+	mux.HandleFunc("GET /auth/profile/security", s.guard(func(w http.ResponseWriter, r *http.Request, v store.Session) error {
+		if v.Local {
+			return domain.Fail("RESOURCE_NOT_FOUND")
+		}
+		return s.Auth.Profile(w, r)
+	}))
 	mux.HandleFunc("GET /auth/account/{action}", s.guard(func(w http.ResponseWriter, r *http.Request, session store.Session) error {
+		if session.Local {
+			return domain.Fail("RESOURCE_NOT_FOUND")
+		}
 		return s.Auth.AccountAction(w, r, r.PathValue("action"), session.ACR == "2")
 	}))
+	mux.HandleFunc("POST /api/v1/profile/email", s.guard(s.localEmail))
+	mux.HandleFunc("POST /api/v1/profile/email/confirm", s.guard(s.localEmail))
+	mux.HandleFunc("GET /api/v1/profile/accounts", s.guard(s.localAccounts))
+	mux.HandleFunc("POST /api/v1/profile/accounts", s.guard(s.localAccounts))
 	mux.HandleFunc("GET /api/v1/profile", s.guard(s.profile))
 	mux.HandleFunc("GET /api/v1/audit", s.guard(s.audit))
 	mux.HandleFunc("GET /api/v1/workspaces/{ws}/audit", s.guard(s.audit))
 	mux.HandleFunc("POST /api/v1/profile", s.guard(s.saveProfile))
-	mux.HandleFunc("POST /auth/logout", s.guard(func(w http.ResponseWriter, r *http.Request, _ store.Session) error { return s.Auth.Logout(w, r) }))
+	mux.HandleFunc("POST /auth/logout", s.guard(func(w http.ResponseWriter, r *http.Request, v store.Session) error {
+		return s.Auth.Logout(w, r, v.Local)
+	}))
 	mux.HandleFunc("GET /api/v1/me", s.guard(func(w http.ResponseWriter, r *http.Request, v store.Session) error {
 		workspaces, err := s.Store.Workspaces(r.Context(), v.Subject)
 		if err != nil {

@@ -23,7 +23,10 @@ import (
 //go:embed migrations/*.sql
 var migrations embed.FS
 
-type Store struct{ Pool *pgxpool.Pool }
+type Store struct {
+	Pool       *pgxpool.Pool
+	authSchema string
+}
 type Member struct {
 	ID      string `json:"id"`
 	Name    string `json:"name"`
@@ -38,7 +41,8 @@ func Open(ctx context.Context, url string) (*Store, error) {
 	}
 	defer db.Close()
 	var gooseTable, releaseTable, workspacesTable bool
-	if err = db.QueryRowContext(ctx, "SELECT to_regclass('goose_db_version') IS NOT NULL, to_regclass('release_schema') IS NOT NULL, to_regclass('workspaces') IS NOT NULL").Scan(&gooseTable, &releaseTable, &workspacesTable); err != nil {
+	var schema string
+	if err = db.QueryRowContext(ctx, "SELECT to_regclass('goose_db_version') IS NOT NULL, to_regclass('release_schema') IS NOT NULL, to_regclass('workspaces') IS NOT NULL, current_schema()").Scan(&gooseTable, &releaseTable, &workspacesTable, &schema); err != nil {
 		return nil, err
 	}
 	if (gooseTable || workspacesTable) && !releaseTable {
@@ -68,7 +72,7 @@ func Open(ctx context.Context, url string) (*Store, error) {
 		p.Close()
 		return nil, err
 	}
-	s := &Store{p}
+	s := &Store{Pool: p, authSchema: authSchemaFor(schema)}
 	if err = s.warmAnnualProjections(ctx); err != nil {
 		p.Close()
 		return nil, err
@@ -405,6 +409,15 @@ func (s *Store) Bootstrap(ctx context.Context, name, sub, email string) (string,
 		return "", err
 	}
 	defer tx.Rollback(ctx)
+	id, err := bootstrapWorkspace(ctx, tx, name, sub, email)
+	if err != nil {
+		return "", err
+	}
+	return id, tx.Commit(ctx)
+}
+
+func bootstrapWorkspace(ctx context.Context, tx pgx.Tx, name, sub, email string) (string, error) {
+	var err error
 	id := uuid.NewString()
 	_, err = tx.Exec(ctx, "INSERT INTO workspaces(id,name) VALUES($1,$2)", id, name)
 	if err != nil {
@@ -419,7 +432,7 @@ func (s *Store) Bootstrap(ctx context.Context, name, sub, email string) (string,
 	if err != nil {
 		return "", err
 	}
-	return id, tx.Commit(ctx)
+	return id, nil
 }
 func (s *Store) Rebuild(ctx context.Context) error {
 	tx, err := s.Pool.Begin(ctx)
@@ -709,6 +722,9 @@ func (s *Store) Rebuild(ctx context.Context) error {
 			return err
 		}
 	}
+	if err = s.syncLocalEmails(ctx, tx); err != nil {
+		return err
+	}
 	if _, err = tx.Exec(ctx, "DELETE FROM annual_summaries"); err != nil {
 		return err
 	}
@@ -766,12 +782,13 @@ func insertReading(ctx context.Context, tx pgx.Tx, point string, r domain.Readin
 
 type Session struct {
 	Subject, Email, ACR, CSRF string
-	Expires                   time.Time
+	Expires, AuthenticatedAt  time.Time
+	Local                     bool
 }
 
 func (s *Store) Session(ctx context.Context, token string) (Session, error) {
 	var v Session
-	err := s.Pool.QueryRow(ctx, "UPDATE sessions SET last_seen=now() WHERE token_hash=$1 AND expires_at>now() AND last_seen>now()-interval '30 minutes' RETURNING subject,email,acr,csrf,expires_at", Hash(token)).Scan(&v.Subject, &v.Email, &v.ACR, &v.CSRF, &v.Expires)
+	err := s.Pool.QueryRow(ctx, s.authSQL("UPDATE sessions SET last_seen=now() WHERE token_hash=$1 AND expires_at>now() AND last_seen>now()-interval '30 minutes' AND NOT EXISTS (SELECT 1 FROM auth.pilot_accounts WHERE subject=sessions.subject) RETURNING subject,email,acr,csrf,expires_at"), Hash(token)).Scan(&v.Subject, &v.Email, &v.ACR, &v.CSRF, &v.Expires)
 	return v, err
 }
 func (s *Store) SaveSession(ctx context.Context, token string, v Session) error {

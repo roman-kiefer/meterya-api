@@ -196,6 +196,7 @@ func (s *Store) RestoreBackupFile(ctx context.Context, path string, validateOnly
 			cleanup, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 			defer cancel()
 			_, _ = s.Pool.Exec(cleanup, "DROP SCHEMA "+identifier+" CASCADE")
+			_, _ = s.Pool.Exec(cleanup, "DROP SCHEMA IF EXISTS "+pgx.Identifier{authSchemaFor(schema)}.Sanitize()+" CASCADE")
 		}()
 		config := s.Pool.Config()
 		config.ConnConfig.RuntimeParams["search_path"] = schema
@@ -216,7 +217,7 @@ func (s *Store) RestoreBackupFile(ctx context.Context, path string, validateOnly
 		if err != nil {
 			return info, err
 		}
-		isolated := &Store{Pool: pool}
+		isolated := &Store{Pool: pool, authSchema: authSchemaFor(schema)}
 		defer pool.Close()
 		return isolated.RestoreBackupFile(ctx, path, false)
 	}

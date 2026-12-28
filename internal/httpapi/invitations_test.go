@@ -15,7 +15,7 @@ import (
 	"meterya.local/api/internal/store"
 )
 
-func TestDeleteRevokedInvitation(t *testing.T) {
+func invitationStore(t *testing.T) *store.Store {
 	raw := os.Getenv("TEST_DATABASE_URL")
 	if raw == "" {
 		t.Skip("TEST_DATABASE_URL not set")
@@ -30,7 +30,10 @@ func TestDeleteRevokedInvitation(t *testing.T) {
 	if _, err = conn.Exec(ctx, "CREATE SCHEMA "+ident); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { conn.Exec(ctx, "DROP SCHEMA "+ident+" CASCADE"); conn.Close(ctx) })
+	t.Cleanup(func() {
+		conn.Exec(ctx, "DROP SCHEMA IF EXISTS "+ident+","+pgx.Identifier{schema + "_auth"}.Sanitize()+" CASCADE")
+		conn.Close(ctx)
+	})
 	u, err := url.Parse(raw)
 	if err != nil {
 		t.Fatal(err)
@@ -43,6 +46,11 @@ func TestDeleteRevokedInvitation(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(db.Pool.Close)
+	return db
+}
+func TestDeleteRevokedInvitation(t *testing.T) {
+	db := invitationStore(t)
+	ctx := t.Context()
 	ws, err := db.Bootstrap(ctx, "Home", "admin", "admin@example.test")
 	if err != nil {
 		t.Fatal(err)
@@ -120,7 +128,10 @@ func TestInvitationListExcludesAcceptedHistory(t *testing.T) {
 	if _, err = conn.Exec(ctx, "CREATE SCHEMA "+ident); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { conn.Exec(ctx, "DROP SCHEMA "+ident+" CASCADE"); conn.Close(ctx) })
+	t.Cleanup(func() {
+		conn.Exec(ctx, "DROP SCHEMA IF EXISTS "+ident+","+pgx.Identifier{schema + "_auth"}.Sanitize()+" CASCADE")
+		conn.Close(ctx)
+	})
 	u, err := url.Parse(raw)
 	if err != nil {
 		t.Fatal(err)

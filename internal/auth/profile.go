@@ -18,6 +18,8 @@ type AuthenticationMethods struct {
 }
 
 type UserProfile struct {
+	Local                 bool                  `json:"local,omitempty"`
+	CanManageAccounts     bool                  `json:"canManageAccounts,omitempty"`
 	Username              string                `json:"username"`
 	FirstName             string                `json:"firstName"`
 	LastName              string                `json:"lastName"`

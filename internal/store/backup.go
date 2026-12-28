@@ -156,7 +156,7 @@ func (s *Store) restoreBackup(ctx context.Context, body []byte, validateOnly boo
 	if _, err = tx.Exec(ctx, "SET LOCAL lock_timeout='5s'; SET LOCAL statement_timeout='120s'"); err != nil {
 		return info, err
 	}
-	if _, err = tx.Exec(ctx, "TRUNCATE workspaces,members,events,points,readings,annual_summaries,invitations,idempotency,sessions,oidc_states,virtual_points,photos"); err != nil {
+	if _, err = tx.Exec(ctx, s.authSQL("TRUNCATE workspaces,members,events,points,readings,annual_summaries,invitations,idempotency,sessions,oidc_states,virtual_points,photos,auth.local_bootstrap,auth.pilot_flows,auth.pilot_sessions,auth.pilot_ceremonies")); err != nil {
 		return info, err
 	}
 	for _, table := range backupTables {
@@ -182,6 +182,9 @@ func (s *Store) restoreBackup(ctx context.Context, body []byte, validateOnly boo
 	}
 	// ALTER identity RESTART is transactional; setval would escape a rollback.
 	if _, err = tx.Exec(ctx, fmt.Sprintf("ALTER TABLE events ALTER COLUMN sequence RESTART WITH %d", next)); err != nil {
+		return info, err
+	}
+	if err = s.syncLocalEmails(ctx, tx); err != nil {
 		return info, err
 	}
 	if validateOnly {
