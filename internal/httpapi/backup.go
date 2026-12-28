@@ -53,7 +53,7 @@ func (s *Server) restoreBackup(files *downloads.Cache, validateOnly bool) handle
 		}
 		if !validateOnly {
 			files.Close()
-			http.SetCookie(w, &http.Cookie{Name: "meterya_session", Value: "", Path: "/", MaxAge: -1, HttpOnly: true, Secure: s.Auth.Secure, SameSite: http.SameSiteLaxMode})
+			s.Auth.ClearSessionCookies(w)
 		}
 		write(w, 200, info)
 		return nil

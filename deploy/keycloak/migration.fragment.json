@@ -1,0 +1,45 @@
+{
+  "clients": [{
+    "clientId": "meterya-migration",
+    "enabled": true,
+    "protocol": "openid-connect",
+    "publicClient": false,
+    "secret": "__MIGRATION_SECRET__",
+    "standardFlowEnabled": true,
+    "directAccessGrantsEnabled": false,
+    "implicitFlowEnabled": false,
+    "serviceAccountsEnabled": false,
+    "redirectUris": ["__PUBLIC_ORIGIN__/auth/pilot/callback"],
+    "defaultClientScopes": ["basic", "profile", "email", "acr"],
+    "attributes": {"pkce.code.challenge.method": "S256", "use.refresh.tokens": "false"},
+    "authenticationFlowBindingOverrides": {"browser": "326cf4cb-b891-481a-9b99-1b9f1fb40c3e"},
+    "protocolMappers": [{
+      "name": "Migration methods", "protocol": "openid-connect", "protocolMapper": "oidc-amr-mapper",
+      "config": {"id.token.claim": "true", "access.token.claim": "false"}
+    }]
+  }],
+  "authenticatorConfig": [
+    {"alias": "Migration password", "config": {"default.reference.value": "meterya-password", "default.reference.maxAge": "300"}},
+    {"alias": "Migration passkey", "config": {"default.reference.value": "meterya-passkey", "default.reference.maxAge": "300"}},
+    {"alias": "Migration missing proof", "config": {"flow_to_check": "Migration registered passkey", "check_result": "not-executed"}}
+  ],
+  "authenticationFlows": [
+    {"id": "326cf4cb-b891-481a-9b99-1b9f1fb40c3e", "alias": "Meterya migration", "providerId": "basic-flow", "topLevel": true, "builtIn": false,
+      "authenticationExecutions": [
+        {"authenticator": "auth-username-password-form", "authenticatorConfig": "Migration password", "requirement": "REQUIRED", "priority": 10, "authenticatorFlow": false},
+        {"flowAlias": "Migration registered passkey", "requirement": "CONDITIONAL", "priority": 20, "authenticatorFlow": true},
+        {"flowAlias": "Migration deny fallback", "requirement": "CONDITIONAL", "priority": 30, "authenticatorFlow": true}
+      ]},
+    {"alias": "Migration registered passkey", "providerId": "basic-flow", "topLevel": false, "builtIn": false,
+      "authenticationExecutions": [
+        {"authenticator": "conditional-user-configured", "requirement": "REQUIRED", "priority": 10, "authenticatorFlow": false},
+        {"authenticator": "webauthn-authenticator", "authenticatorConfig": "Migration passkey", "requirement": "ALTERNATIVE", "priority": 20, "authenticatorFlow": false},
+        {"authenticator": "webauthn-authenticator-passwordless", "authenticatorConfig": "Migration passkey", "requirement": "ALTERNATIVE", "priority": 30, "authenticatorFlow": false}
+      ]},
+    {"alias": "Migration deny fallback", "providerId": "basic-flow", "topLevel": false, "builtIn": false,
+      "authenticationExecutions": [
+        {"authenticator": "conditional-sub-flow-executed", "authenticatorConfig": "Migration missing proof", "requirement": "REQUIRED", "priority": 10, "authenticatorFlow": false},
+        {"authenticator": "deny-access-authenticator", "requirement": "REQUIRED", "priority": 20, "authenticatorFlow": false}
+      ]}
+  ]
+}

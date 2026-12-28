@@ -41,15 +41,30 @@ func (t transport) RoundTrip(r *http.Request) (*http.Response, error) {
 }
 
 type Auth struct {
-	Store    *store.Store
-	Provider *oidc.Provider
-	OAuth    oauth2.Config
-	Client   *http.Client
-	Origin   string
-	Secure   bool
+	LocalOnly bool
+	Store     *store.Store
+	Provider  *oidc.Provider
+	OAuth     oauth2.Config
+	Client    *http.Client
+	Origin    string
+	Secure    bool
+	Pilot     *Pilot
+}
+
+// Use the same canonical scheme for cookie flags and exact Origin checks.
+func publicOrigin(raw string) (*url.URL, error) {
+	u, err := url.Parse(raw)
+	if err != nil || u.Hostname() == "" || u.User != nil || raw != u.Scheme+"://"+u.Host ||
+		(u.Scheme != "https" && (u.Scheme != "http" || u.Hostname() != "localhost")) {
+		return nil, errors.New("PUBLIC_ORIGIN requires HTTPS or http://localhost without path, query or fragment")
+	}
+	return u, nil
 }
 
 func New(ctx context.Context, s *store.Store, origin, issuer, internal, clientID, secret string) (*Auth, error) {
+	if _, err := publicOrigin(origin); err != nil {
+		return nil, err
+	}
 	publicURL, err := url.Parse(issuer)
 	if err != nil {
 		return nil, err
@@ -63,7 +78,11 @@ func New(ctx context.Context, s *store.Store, origin, issuer, internal, clientID
 	if err != nil {
 		return nil, err
 	}
-	return &Auth{s, provider, oauth2.Config{ClientID: clientID, ClientSecret: secret, Endpoint: provider.Endpoint(), RedirectURL: origin + "/auth/callback", Scopes: []string{oidc.ScopeOpenID, "profile", "email"}}, client, origin, strings.HasPrefix(origin, "https://")}, nil
+	return &Auth{
+		Store: s, Provider: provider, Client: client, Origin: origin, Secure: strings.HasPrefix(origin, "https://"),
+		OAuth: oauth2.Config{ClientID: clientID, ClientSecret: secret, Endpoint: provider.Endpoint(),
+			RedirectURL: origin + "/auth/callback", Scopes: []string{oidc.ScopeOpenID, "profile", "email"}},
+	}, nil
 }
 func (a *Auth) cookie(w http.ResponseWriter, name, value string, maxAge int) {
 	http.SetCookie(w, &http.Cookie{Name: name, Value: value, Path: "/", HttpOnly: true, Secure: a.Secure, SameSite: http.SameSiteLaxMode, MaxAge: maxAge})
@@ -94,7 +113,7 @@ func (a *Auth) AccountAction(w http.ResponseWriter, r *http.Request, action stri
 func (a *Auth) login(w http.ResponseWriter, r *http.Request, action string) {
 	state, nonce, verifier := Random(), Random(), oauth2.GenerateVerifier()
 	returnTo := r.URL.Query().Get("return_to")
-	if returnTo != "/profile" && !strings.HasPrefix(returnTo, "/invitations/accept?") {
+	if returnTo != "/profile" && !(a.Pilot != nil && returnTo == "/pilot") && !strings.HasPrefix(returnTo, "/invitations/accept?") {
 		returnTo = "/"
 	}
 	_, err := a.Store.Pool.Exec(r.Context(), "INSERT INTO oidc_states(state_hash,verifier,nonce,return_to,expires_at) VALUES($1,$2,$3,$4,$5)", store.Hash(state), verifier, nonce, returnTo, time.Now().Add(10*time.Minute))
@@ -155,6 +174,15 @@ func (a *Auth) Callback(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "EMAIL_NOT_VERIFIED", 401)
 		return
 	}
+	migrated, err := a.Store.PilotMigrated(ctx, id.Subject)
+	if err != nil {
+		http.Error(w, "SERVICE_UNAVAILABLE", 503)
+		return
+	}
+	if migrated {
+		a.redirectMigrated(w, r, returnTo)
+		return
+	}
 	admin, err := a.Store.IsAdmin(ctx, id.Subject)
 	if err != nil {
 		http.Error(w, "SERVICE_UNAVAILABLE", 503)
@@ -166,9 +194,18 @@ func (a *Auth) Callback(w http.ResponseWriter, r *http.Request) {
 	}
 	value := Random()
 	v := store.Session{Subject: id.Subject, Email: strings.ToLower(claims.Email), ACR: claims.ACR, CSRF: Random(), Expires: time.Now().Add(8 * time.Hour)}
-	if err = a.Store.SaveSession(ctx, value, v); err != nil {
-		http.Error(w, "SERVICE_UNAVAILABLE", 503)
+	if err = a.Store.SaveLegacySession(ctx, value, v); err != nil {
+		if errors.Is(err, store.ErrAlreadyMigrated) {
+			a.redirectMigrated(w, r, returnTo)
+		} else {
+			http.Error(w, "SERVICE_UNAVAILABLE", 503)
+		}
 		return
+	}
+	if a.Pilot != nil {
+		a.cookie(w, a.Pilot.cookieName("session"), "", -1)
+		a.cookie(w, a.Pilot.cookieName("flow"), "", -1)
+		a.cookie(w, a.Pilot.cookieName("ui"), "", -1)
 	}
 	a.cookie(w, "meterya_session", value, 8*60*60)
 	http.Redirect(w, r, returnTo, 302)
@@ -182,11 +219,40 @@ func authFailure(w http.ResponseWriter, stage string) {
 	http.Error(w, "AUTHENTICATION_FAILED ("+stage+")", http.StatusUnauthorized)
 }
 func (a *Auth) Session(r *http.Request) (store.Session, error) {
+	if a.Pilot != nil {
+		if c, err := r.Cookie(a.Pilot.cookieName("session")); err == nil {
+			return a.Store.LocalSession(r.Context(), c.Value, a.Pilot.subject)
+		}
+	}
+	if a.LocalOnly {
+		return store.Session{}, http.ErrNoCookie
+	}
 	c, err := r.Cookie("meterya_session")
 	if err != nil {
 		return store.Session{}, err
 	}
 	return a.Store.Session(r.Context(), c.Value)
+}
+
+func (a *Auth) redirectMigrated(w http.ResponseWriter, r *http.Request, returnTo string) {
+	if a.Pilot == nil {
+		authFailure(w, "LOCAL_ACCOUNT")
+		return
+	}
+	if returnTo == "/pilot" {
+		http.Redirect(w, r, returnTo, http.StatusSeeOther)
+		return
+	}
+	http.Redirect(w, r, "/auth/pilot", http.StatusSeeOther)
+}
+
+func (a *Auth) ClearSessionCookies(w http.ResponseWriter) {
+	a.cookie(w, "meterya_session", "", -1)
+	if a.Pilot != nil {
+		a.cookie(w, a.Pilot.cookieName("session"), "", -1)
+		a.cookie(w, a.Pilot.cookieName("flow"), "", -1)
+		a.cookie(w, a.Pilot.cookieName("ui"), "", -1)
+	}
 }
 
 // Profile uses the configured public Keycloak realm, never a client-supplied URL.
@@ -202,13 +268,23 @@ func (a *Auth) Profile(w http.ResponseWriter, r *http.Request) error {
 	return nil
 }
 
-func (a *Auth) Logout(w http.ResponseWriter, r *http.Request) error {
+func (a *Auth) Logout(w http.ResponseWriter, r *http.Request, local bool) error {
+	if local && a.Pilot != nil {
+		if c, err := r.Cookie(a.Pilot.cookieName("session")); err == nil {
+			if err = a.Store.DeletePilotSession(r.Context(), c.Value); err != nil {
+				return err
+			}
+		}
+		a.ClearSessionCookies(w)
+		w.Header().Set("Content-Type", "application/json")
+		return json.NewEncoder(w).Encode(map[string]string{"logout_url": "/"})
+	}
 	if c, err := r.Cookie("meterya_session"); err == nil {
 		if _, err = a.Store.Pool.Exec(r.Context(), "DELETE FROM sessions WHERE token_hash=$1", store.Hash(c.Value)); err != nil {
 			return err
 		}
 	}
-	a.cookie(w, "meterya_session", "", -1)
+	a.ClearSessionCookies(w)
 	// End the SSO session as well, so the next login can select another account.
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(map[string]string{"logout_url": a.OAuth.Endpoint.AuthURL[:strings.LastIndex(a.OAuth.Endpoint.AuthURL, "/auth")] + "/logout?client_id=" + url.QueryEscape(a.OAuth.ClientID) + "&post_logout_redirect_uri=" + url.QueryEscape(a.Origin+"/")})

@@ -11,6 +11,19 @@ import (
 	"time"
 )
 
+func TestCanonicalPublicOrigin(t *testing.T) {
+	for _, raw := range []string{"HTTPS://example.test", "http://example.test", "https://user@example.test", "https://example.test/", "https://example.test?", "https://example.test#", "https://:443"} {
+		if _, err := publicOrigin(raw); err == nil {
+			t.Errorf("accepted %q", raw)
+		}
+	}
+	for _, raw := range []string{"https://example.test:8443", "http://localhost:8080"} {
+		if _, err := publicOrigin(raw); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 func TestCallbackRejectsMissingOrMismatchedStateBeforeDatabase(t *testing.T) {
 	a := &Auth{}
 	for _, state := range []string{"", "wrong"} {

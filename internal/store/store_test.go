@@ -35,7 +35,10 @@ func testStore(t *testing.T) *Store {
 		conn.Close(ctx)
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { conn.Exec(ctx, "DROP SCHEMA "+identifier+" CASCADE"); conn.Close(ctx) })
+	t.Cleanup(func() {
+		conn.Exec(ctx, "DROP SCHEMA IF EXISTS "+identifier+","+pgx.Identifier{authSchemaFor(schema)}.Sanitize()+" CASCADE")
+		conn.Close(ctx)
+	})
 	query := testURL.Query()
 	query.Set("search_path", schema)
 	testURL.RawQuery = query.Encode()
