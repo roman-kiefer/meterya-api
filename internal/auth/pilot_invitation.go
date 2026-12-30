@@ -43,6 +43,18 @@ func (p *Pilot) openInvitation(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx := r.Context()
 	token := r.PostForm.Get("token")
+	if len(token) == 43 && p.cohort != nil {
+		if link, e := p.auth.Store.PilotFlow(ctx, "member-link:"+token, "enrollment"); e == nil && link.Nonce == "member-link" {
+			binding := Random()
+			if !p.cohort[link.Subject] || p.auth.Store.OpenMemberSetup(ctx, token, binding, Random(), link.Subject) != nil {
+				http.Error(w, "INVITATION_UNAVAILABLE", 400)
+				return
+			}
+			p.setFlow(w, binding)
+			pilotJSONResponse(w, 200, pilotView{Stage: "refresh"})
+			return
+		}
+	}
 	f, err := p.auth.Store.InvitationProof(ctx, token)
 	if p.auth.LocalOnly && errors.Is(err, pgx.ErrNoRows) {
 		f, err = p.auth.Store.BootstrapProof(ctx, token)
@@ -93,4 +105,23 @@ func (p *Pilot) openInvitation(w http.ResponseWriter, r *http.Request) {
 	}
 	p.setFlow(w, binding)
 	pilotJSONResponse(w, 200, pilotView{Stage: "refresh"})
+}
+
+// InviteExistingUser is an offline operator action for a verified, unclaimed
+// Keycloak identity. Never expose it through the workspace invitation API.
+func (p *Pilot) InviteExistingUser(ctx context.Context, subject, email string) error {
+	if !p.cohort[subject] || subject == p.operator || !validMailbox(email) || !strings.HasPrefix(p.auth.Origin, "https://") {
+		return errors.New("ineligible member")
+	}
+	token := Random()
+	if err := p.auth.Store.IssueMemberSetup(ctx, subject, email, token); err != nil {
+		return errors.New("cannot issue member invitation")
+	}
+	if err := p.sendMail(email, "Meterya: Set up your existing account", "Your workspace administrator invited you to set up local sign-in for your existing Meterya account. Open the link within 24 hours. Have your passkey device ready before accepting. After acceptance you have five minutes to choose a password and register a passkey. Sign in with your email address and password, then confirm the passkey. Do not forward this single-use link.", p.auth.Origin+"/pilot#invite="+token); err != nil {
+		if p.auth.Store.RevokeMemberSetup(ctx, token) != nil {
+			return errors.New("delivery and revocation failed")
+		}
+		return errors.New("invitation delivery failed")
+	}
+	return nil
 }

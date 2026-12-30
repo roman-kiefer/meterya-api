@@ -394,7 +394,7 @@ func (p *Pilot) currentFlow(r *http.Request, purpose string) (store.PilotFlow, s
 	}
 	flow, err := p.auth.Store.PilotFlow(r.Context(), cookie.Value, purpose)
 	if err == nil && purpose == "enrollment" && flow.InvitationHash != "" {
-		if !p.InvitationsEnabled || (!p.auth.LocalOnly && strings.HasPrefix(flow.Subject, "local:first:")) {
+		if (flow.MemberSetup() && !p.cohort[flow.Subject]) || !p.InvitationsEnabled || (!p.auth.LocalOnly && strings.HasPrefix(flow.Subject, "local:first:")) {
 			return store.PilotFlow{}, "", pgx.ErrNoRows
 		}
 		return flow, cookie.Value, nil
@@ -417,6 +417,10 @@ func (p *Pilot) enrollment(w http.ResponseWriter, r *http.Request) {
 		pilotPage(w, r, http.StatusUnauthorized, "error", "Enrollment expired. Start migration again.", "", "")
 		return
 	}
+	if flow.MemberSetup() {
+		renderPilotPage(w, r, 200, pilotView{Stage: "enroll", CSRF: flow.CSRF, Passkey: true, PasskeyOnly: true})
+		return
+	}
 	seed, err := p.secrets.Open(nil, nil, flow.TOTPSecret, []byte(flow.Subject))
 	if err != nil {
 		http.Error(w, "SERVICE_UNAVAILABLE", http.StatusServiceUnavailable)
@@ -430,7 +434,7 @@ func (p *Pilot) enroll(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	flow, value, err := p.currentFlow(r, "enrollment")
-	if err != nil || !pilotEqual(r.PostForm.Get("csrf"), flow.CSRF) {
+	if err != nil || flow.MemberSetup() || !pilotEqual(r.PostForm.Get("csrf"), flow.CSRF) {
 		authFailure(w, "PILOT_ENROLLMENT_STATE")
 		return
 	}

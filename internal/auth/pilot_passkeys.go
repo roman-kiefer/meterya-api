@@ -338,7 +338,7 @@ func (p *Pilot) migrationRegistrationBinding(w http.ResponseWriter, r *http.Requ
 		return store.PilotFlow{}, "", false
 	}
 	flow, token, err := p.currentFlow(r, "enrollment")
-	if err != nil || flow.InvitationHash != "" || flow.LegacySessionHash == "" || !pilotEqual(r.Header.Get("X-CSRF-Token"), flow.CSRF) {
+	if err != nil || (!flow.MemberSetup() && (flow.InvitationHash != "" || flow.LegacySessionHash == "")) || !pilotEqual(r.Header.Get("X-CSRF-Token"), flow.CSRF) {
 		http.Error(w, "PILOT_ENROLLMENT_STATE", http.StatusForbidden)
 		return store.PilotFlow{}, "", false
 	}
