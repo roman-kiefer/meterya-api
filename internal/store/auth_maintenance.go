@@ -29,7 +29,7 @@ func (s *Store) HoldAuthKey(ctx context.Context, box cipher.AEAD, onLoss func())
 		return nil, errors.New("authentication key maintenance in progress")
 	}
 	if box != nil {
-		rows, err := conn.Query(ctx, s.authSQL("SELECT subject,totp_secret FROM auth.pilot_accounts"))
+		rows, err := conn.Query(ctx, s.authSQL("SELECT subject,totp_secret FROM auth.pilot_accounts WHERE totp_secret IS NOT NULL"))
 		if err != nil {
 			closeGuard()
 			return nil, errors.New("cannot verify authentication key")
@@ -99,7 +99,7 @@ func (s *Store) RotateAuthKey(ctx context.Context, old, next cipher.AEAD, publis
 	if _, err = tx.Exec(ctx, s.authSQL("LOCK TABLE auth.pilot_accounts IN EXCLUSIVE MODE")); err != nil {
 		return 0, err
 	}
-	rows, err := tx.Query(ctx, s.authSQL("SELECT subject,totp_secret FROM auth.pilot_accounts"))
+	rows, err := tx.Query(ctx, s.authSQL("SELECT subject,totp_secret FROM auth.pilot_accounts WHERE totp_secret IS NOT NULL"))
 	if err != nil {
 		return 0, err
 	}

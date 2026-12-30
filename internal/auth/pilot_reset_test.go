@@ -164,7 +164,7 @@ func TestPilotResetMailpit(t *testing.T) {
 			if !v.Passkey {
 				t.Fatal("missing passkey")
 			}
-			verifyResetPasskey(t, p, mux, cookie, v.CSRF, private)
+			verifyPilotAssertion(t, p, mux, cookie, v.CSRF, private, false)
 		} else if method == "totp" {
 			otp, err := totp.GenerateCode(string(seed), time.Now())
 			check(err)
@@ -206,7 +206,8 @@ func TestPilotResetMailpit(t *testing.T) {
 	verifySecurityMail(t, p, schema, email, sub, &logs, migrationBytes, sensitive)
 }
 
-func verifyResetPasskey(t *testing.T, p *Pilot, mux *http.ServeMux, cookie *http.Cookie, csrf string, key ed25519.PrivateKey) {
+func verifyPilotAssertion(t *testing.T, p *Pilot, mux *http.ServeMux, cookie *http.Cookie, csrf string, key ed25519.PrivateKey, wantLogin bool) string {
+	var session string
 	t.Helper()
 	post := func(path string, data []byte, want int) []byte {
 		req := httptest.NewRequest("POST", pilotPath+"/passkeys/login/"+path, bytes.NewReader(data))
@@ -222,7 +223,7 @@ func verifyResetPasskey(t *testing.T, p *Pilot, mux *http.ServeMux, cookie *http
 		}
 		for _, c := range rec.Result().Cookies() {
 			if c.Name == p.cookieName("session") && c.Value != "" {
-				t.Fatal("session after passkey reset")
+				session = c.Value
 			}
 		}
 		return rec.Body.Bytes()
@@ -245,4 +246,8 @@ func verifyResetPasskey(t *testing.T, p *Pilot, mux *http.ServeMux, cookie *http
 	encode := base64.RawURLEncoding.EncodeToString
 	assertion, _ := json.Marshal(map[string]any{"id": id, "rawId": id, "type": "public-key", "response": map[string]string{"clientDataJSON": encode(client), "authenticatorData": encode(data), "signature": encode(signature)}})
 	post("finish", assertion, 204)
+	if (session != "") != wantLogin {
+		t.Fatal("unexpected session state after assertion")
+	}
+	return session
 }

@@ -129,7 +129,7 @@ func run() error {
 	if mode == "import-monthly" {
 		return importMonthly(ctx, s)
 	}
-	if mode != "serve" {
+	if mode != "serve" && !(mode == "invite-existing-user" && authMode == "bridge") {
 		return fmt.Errorf("unknown command")
 	}
 	server := httpapi.Server{Version: version, Store: s}
@@ -149,6 +149,15 @@ func run() error {
 			err = client.EnableBridge(os.Getenv("AUTH_MIGRATION_SUBJECTS"), migration.Operator, os.Getenv("AUTH_PILOT_OIDC_CLIENT_ID"), os.Getenv("AUTH_PILOT_OIDC_CLIENT_SECRET"), key, auth.LocalMail{Mailpit: os.Getenv("AUTH_MAILPIT") == "true", Address: os.Getenv("SMTP_ADDR"), From: os.Getenv("SMTP_FROM"), User: os.Getenv("SMTP_USER"), Password: os.Getenv("SMTP_PASSWORD")})
 			if err != nil {
 				return err
+			}
+			if mode == "invite-existing-user" {
+				if len(os.Args) != 5 || os.Args[4] != "-confirm" {
+					return fmt.Errorf("provide verified subject, email and -confirm")
+				}
+				if err = s.CheckMigrationMode(ctx, migration); err != nil {
+					return err
+				}
+				return client.Pilot.InviteExistingUser(ctx, os.Args[2], os.Args[3])
 			}
 		} else {
 			if err = client.EnablePilot(os.Getenv("AUTH_PILOT_SUBJECT"), os.Getenv("AUTH_PILOT_OIDC_CLIENT_ID"),

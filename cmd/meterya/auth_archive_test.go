@@ -30,6 +30,15 @@ func TestLocalArchiveValidation(t *testing.T) {
 	if a.validate(origin, key) == nil || a.validate("https://other.test", backup) == nil {
 		t.Fatal("accepted reused key or changed origin")
 	}
+	only := a
+	only.Data.Accounts = json.RawMessage(`[{"subject":"id","totp_secret":null}]`)
+	if only.validate(origin, backup) == nil {
+		t.Fatal("accepted missing factor")
+	}
+	only.Data.Passkeys = json.RawMessage(`[{"subject":"id","credential_id":"\\x01","credential":{"id":"AQ==","publicKey":"Ag=="}}]`)
+	if err := only.validate(origin, backup); err != nil {
+		t.Fatal(err)
+	}
 	a.Key = base64.RawStdEncoding.EncodeToString(bytes.Repeat([]byte{3}, 32))
 	if a.validate(origin, backup) == nil {
 		t.Fatal("accepted wrong TOTP key")

@@ -52,6 +52,8 @@ func (p *Pilot) registerPasskeyRoutes(mux *http.ServeMux) {
 		_, _ = w.Write(pilotPasskeyScript)
 	})
 	mux.HandleFunc("GET "+pilotPath+"/security", p.passkeySettings)
+	mux.HandleFunc("POST "+pilotPath+"/passkeys/enroll/options", p.enrollOptions)
+	mux.HandleFunc("POST "+pilotPath+"/passkeys/enroll/finish", p.finishPasskeyEnrollment)
 	mux.HandleFunc("POST "+pilotPath+"/passkeys/register/options", p.registrationOptions)
 	mux.HandleFunc("POST "+pilotPath+"/passkeys/register/finish", p.finishRegistration)
 	mux.HandleFunc("POST "+pilotPath+"/passkeys/login/options", p.passkeyLoginOptions)
@@ -65,7 +67,7 @@ func (p *Pilot) passkeyUser(r *http.Request, subject string) (pilotPasskeyUser, 
 		return user, nil, err
 	}
 	user.PilotAccount = account
-	user.handle = sha256.Sum256([]byte("meterya pilot webauthn user\x00" + subject))
+	user.handle = pilotHandle(subject)
 	keys, err := p.auth.Store.PilotPasskeys(r.Context(), subject)
 	if err != nil {
 		return user, nil, err
@@ -99,7 +101,12 @@ func (p *Pilot) passkeySettings(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "SERVICE_UNAVAILABLE", http.StatusServiceUnavailable)
 		return
 	}
-	view := pilotView{Stage: "security", CSRF: session.CSRF, PasskeyCount: len(keys), RecoveryCount: count, ManageRecovery: recentPilotSignIn(session)}
+	account, err := p.auth.Store.PilotAccount(r.Context(), session.Subject)
+	if err != nil {
+		http.Error(w, "SERVICE_UNAVAILABLE", 503)
+		return
+	}
+	view := pilotView{Stage: "security", PasskeyOnly: len(account.TOTPSecret) == 0, CSRF: session.CSRF, PasskeyCount: len(keys), RecoveryCount: count, ManageRecovery: recentPilotSignIn(session)}
 	if pilotJSON(r) {
 		cookie, err := r.Cookie(p.cookieName("session"))
 		if err != nil {
@@ -315,4 +322,92 @@ func (p *Pilot) finishPasskeyLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	authFailure(w, "PILOT_PASSKEY_NOT_REGISTERED")
+}
+
+func pilotHandle(subject string) [32]byte {
+	return sha256.Sum256([]byte("meterya pilot webauthn user\x00" + subject))
+}
+
+type migrationRegistration struct {
+	Ceremony webauthn.SessionData
+	Password store.PilotAccount
+}
+
+func (p *Pilot) migrationRegistrationBinding(w http.ResponseWriter, r *http.Request) (store.PilotFlow, string, bool) {
+	if !p.passkeyPost(w, r) {
+		return store.PilotFlow{}, "", false
+	}
+	flow, token, err := p.currentFlow(r, "enrollment")
+	if err != nil || (!flow.MemberSetup() && (flow.InvitationHash != "" || flow.LegacySessionHash == "")) || !pilotEqual(r.Header.Get("X-CSRF-Token"), flow.CSRF) {
+		http.Error(w, "PILOT_ENROLLMENT_STATE", http.StatusForbidden)
+		return store.PilotFlow{}, "", false
+	}
+
+	return flow, token, true
+}
+
+func migrationUser(flow store.PilotFlow) pilotPasskeyUser {
+	return pilotPasskeyUser{PilotAccount: store.PilotAccount{Subject: flow.Subject, Username: flow.Username, Email: flow.Email}, handle: pilotHandle(flow.Subject)}
+}
+
+func (p *Pilot) enrollOptions(w http.ResponseWriter, r *http.Request) {
+	flow, token, ok := p.migrationRegistrationBinding(w, r)
+	user := migrationUser(flow)
+	if !ok || !p.allow(w, r, user.Subject, "enrollment", 10) {
+		return
+	}
+	var input struct{ Password string }
+	if json.NewDecoder(r.Body).Decode(&input) != nil || !p.acceptPassword(input.Password, user.Email, user.Username) {
+		http.Error(w, "INVALID_PASSWORD", 400)
+		return
+	}
+	password, ok := p.passwordHash(input.Password, randBytes(16))
+	if !ok {
+		http.Error(w, "SERVICE_UNAVAILABLE", 503)
+		return
+	}
+	options, ceremony, err := p.webauthn.BeginRegistration(user)
+	if err != nil {
+		http.Error(w, "SERVICE_UNAVAILABLE", 503)
+		return
+	}
+	data, err := json.Marshal(migrationRegistration{*ceremony, password})
+	if err != nil || p.auth.Store.SaveMigrationRegistration(r.Context(), token, user.Subject, data) != nil {
+		http.Error(w, "SERVICE_UNAVAILABLE", 503)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	_ = json.NewEncoder(w).Encode(options)
+}
+
+func (p *Pilot) finishPasskeyEnrollment(w http.ResponseWriter, r *http.Request) {
+	flow, token, ok := p.migrationRegistrationBinding(w, r)
+	user := migrationUser(flow)
+	if !ok {
+		return
+	}
+	data, err := p.auth.Store.ConsumeMigrationRegistration(r.Context(), token, user.Subject)
+	var pending migrationRegistration
+	if err != nil || json.Unmarshal(data, &pending) != nil {
+		authFailure(w, "PILOT_PASSKEY_REGISTRATION_STATE")
+		return
+	}
+	credential, err := p.webauthn.FinishRegistration(user, pending.Ceremony, r)
+	if err != nil || !credential.Flags.UserVerified {
+		authFailure(w, "PILOT_PASSKEY_REGISTRATION")
+		return
+	}
+	credential.Attestation = webauthn.CredentialAttestation{}
+	data, err = json.Marshal(credential)
+	if err != nil {
+		http.Error(w, "SERVICE_UNAVAILABLE", 503)
+		return
+	}
+	if p.auth.Store.ActivatePilotWithPasskey(r.Context(), token, flow, pending.Password, store.PilotPasskey{ID: credential.ID, Data: data}) != nil {
+		authFailure(w, "PILOT_ACTIVATION")
+		return
+	}
+	p.auth.ClearSessionCookies(w)
+	renderPilotPage(w, r, http.StatusOK, pilotView{Stage: "login", LocalOnly: p.auth.LocalOnly, ResetEnabled: p.ResetEnabled, Notice: "enrolled"})
 }
