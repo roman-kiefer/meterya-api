@@ -102,7 +102,9 @@ func (s *Store) ManagePilotDevice(ctx context.Context, subject, token, action, i
 			query = "UPDATE auth.pilot_passkeys SET label=$3 WHERE subject=$1 AND public_id=$2"
 			args = append(args, label)
 		case "remove":
-			query = "DELETE FROM auth.pilot_passkeys WHERE subject=$1 AND public_id=$2"
+			query = `DELETE FROM auth.pilot_passkeys WHERE subject=$1 AND public_id=$2 AND (
+ EXISTS (SELECT FROM auth.pilot_accounts WHERE subject=$1 AND totp_secret IS NOT NULL)
+ OR EXISTS (SELECT FROM auth.pilot_passkeys WHERE subject=$1 AND public_id<>$2))`
 		case "revoke":
 			query = "DELETE FROM auth.pilot_sessions WHERE subject=$1 AND public_id=$2 AND token_hash<>$3"
 			args = append(args, Hash(token))

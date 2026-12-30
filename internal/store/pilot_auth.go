@@ -111,6 +111,21 @@ func (s *Store) PilotMigrated(ctx context.Context, subject string) (bool, error)
 }
 
 func (s *Store) ActivatePilotAccount(ctx context.Context, flowToken string, flow PilotFlow, account PilotAccount, step int64) error {
+	if len(flow.TOTPSecret) == 0 {
+		return pgx.ErrNoRows
+	}
+	return s.activatePilotAccount(ctx, flowToken, flow, account, step, nil)
+}
+
+func (s *Store) ActivatePilotWithPasskey(ctx context.Context, flowToken string, flow PilotFlow, account PilotAccount, key PilotPasskey) error {
+	if len(key.ID) == 0 || len(key.Data) == 0 || flow.InvitationHash != "" {
+		return pgx.ErrNoRows
+	}
+	flow.TOTPSecret = nil
+	return s.activatePilotAccount(ctx, flowToken, flow, account, -1, &key)
+}
+
+func (s *Store) activatePilotAccount(ctx context.Context, flowToken string, flow PilotFlow, account PilotAccount, step int64, key *PilotPasskey) error {
 	tx, err := s.Pool.Begin(ctx)
 	if err != nil {
 		return err
@@ -141,6 +156,14 @@ func (s *Store) ActivatePilotAccount(ctx context.Context, flowToken string, flow
 		subject, flow.Email, flow.Username, account.Salt, account.PasswordHash, account.PasswordVersion, flow.TOTPSecret, step)
 	if err != nil {
 		return err
+	}
+	if key != nil {
+		if _, err = tx.Exec(ctx, s.authSQL("INSERT INTO auth.pilot_passkeys(credential_id,subject,credential) VALUES($1,$2,$3)"), key.ID, subject, key.Data); err != nil {
+			return err
+		}
+		if err = s.securityEvent(ctx, tx, subject, "passkey_added"); err != nil {
+			return err
+		}
 	}
 	if _, err = tx.Exec(ctx, "DELETE FROM sessions WHERE subject=$1", subject); err != nil {
 		return err
@@ -237,4 +260,25 @@ func (s *Store) SweepPilotAuth(ctx context.Context) error {
 		DELETE FROM auth.pilot_ceremonies WHERE expires_at<=now();
 		DELETE FROM auth.pilot_sessions WHERE expires_at<=now() OR last_seen<=now()-interval '30 minutes'`))
 	return err
+}
+
+// A migration precedes the account referenced by regular passkey ceremonies.
+// Keep the pending registration on the expiring flow and consume it once.
+func (s *Store) SaveMigrationRegistration(ctx context.Context, token, subject string, data []byte) error {
+	tag, err := s.Pool.Exec(ctx, s.authSQL(`UPDATE auth.pilot_flows SET migration_registration=$3
+ WHERE token_hash=$1 AND subject=$2 AND purpose='enrollment' AND invitation_hash='' AND expires_at>now()`), Hash(token), subject, data)
+	if err == nil && tag.RowsAffected() != 1 {
+		return pgx.ErrNoRows
+	}
+	return err
+}
+func (s *Store) ConsumeMigrationRegistration(ctx context.Context, token, subject string) ([]byte, error) {
+	var data []byte
+	err := s.Pool.QueryRow(ctx, s.authSQL(`WITH pending AS (
+ SELECT token_hash,migration_registration FROM auth.pilot_flows
+ WHERE token_hash=$1 AND subject=$2 AND purpose='enrollment' AND invitation_hash=''
+ AND expires_at>now() AND migration_registration IS NOT NULL FOR UPDATE)
+ UPDATE auth.pilot_flows f SET migration_registration=NULL FROM pending
+ WHERE f.token_hash=pending.token_hash RETURNING pending.migration_registration`), Hash(token), subject).Scan(&data)
+	return data, err
 }

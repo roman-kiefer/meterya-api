@@ -422,7 +422,7 @@ func (p *Pilot) enrollment(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "SERVICE_UNAVAILABLE", http.StatusServiceUnavailable)
 		return
 	}
-	pilotPage(w, r, http.StatusOK, "enroll", "", flow.CSRF, string(seed))
+	renderPilotPage(w, r, http.StatusOK, pilotView{Stage: "enroll", CSRF: flow.CSRF, Seed: string(seed), Passkey: flow.InvitationHash == "" && pilotJSON(r)})
 }
 
 func (p *Pilot) enroll(w http.ResponseWriter, r *http.Request) {
@@ -571,7 +571,12 @@ func (p *Pilot) renderFactor(w http.ResponseWriter, r *http.Request, status int,
 		http.Error(w, "SERVICE_UNAVAILABLE", http.StatusServiceUnavailable)
 		return
 	}
-	renderPilotPage(w, r, status, pilotView{Stage: "factor", Reset: flow.Reset, Message: message, CSRF: flow.CSRF, Passkey: len(keys) > 0, RecoveryCount: count})
+	account, err := p.auth.Store.PilotAccount(r.Context(), flow.Subject)
+	if err != nil {
+		http.Error(w, "SERVICE_UNAVAILABLE", 503)
+		return
+	}
+	renderPilotPage(w, r, status, pilotView{Stage: "factor", PasskeyOnly: len(account.TOTPSecret) == 0, Reset: flow.Reset, Message: message, CSRF: flow.CSRF, Passkey: len(keys) > 0, RecoveryCount: count})
 }
 
 func (p *Pilot) finishLogin(w http.ResponseWriter, r *http.Request) {
@@ -589,6 +594,10 @@ func (p *Pilot) finishLogin(w http.ResponseWriter, r *http.Request) {
 	account, err := p.auth.Store.PilotAccount(r.Context(), flow.Subject)
 	if err != nil {
 		http.Error(w, "SERVICE_UNAVAILABLE", http.StatusServiceUnavailable)
+		return
+	}
+	if len(account.TOTPSecret) == 0 {
+		authFailure(w, "PILOT_TOTP_UNAVAILABLE")
 		return
 	}
 	seed, err := p.secrets.Open(nil, nil, account.TOTPSecret, []byte(flow.Subject))
@@ -661,9 +670,9 @@ var pilotTemplate = template.Must(template.New("pilot").Parse(`<!doctype html>
 {{if .Passkey}}
 <p><button type="button" hidden data-passkey-action="login" data-csrf="{{.CSRF}}">Use passkey</button></p>
 {{end}}
-<form method="post" action="/auth/pilot/factor"><input type="hidden" name="csrf" value="{{.CSRF}}">
+{{if not .PasskeyOnly}}<form method="post" action="/auth/pilot/factor"><input type="hidden" name="csrf" value="{{.CSRF}}">
 <p><label>Authenticator code <input name="code" inputmode="numeric" autocomplete="one-time-code" required></label></p>
-<button>Verify code</button></form>
+<button>Verify code</button></form>{{end}}
 {{if gt .RecoveryCount 0}}<details><summary>Use a recovery code</summary>
 <form method="post" action="/auth/pilot/recover/start"><input type="hidden" name="csrf" value="{{.CSRF}}">
 <p><label>Recovery code <input name="recovery_code" autocomplete="off" spellcheck="false" maxlength="35" required></label></p>
@@ -702,6 +711,7 @@ type pilotView struct {
 	Message        string              `json:"-"`
 	CSRF           string              `json:"csrf,omitempty"`
 	Seed           string              `json:"seed,omitempty"`
+	PasskeyOnly    bool                `json:"passkey_only,omitempty"`
 	Passkey        bool                `json:"passkey,omitempty"`
 	PasskeyCount   int                 `json:"passkey_count,omitempty"`
 	ManageRecovery bool                `json:"manage_recovery,omitempty"`

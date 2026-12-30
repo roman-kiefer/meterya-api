@@ -100,14 +100,22 @@ func (a authSnapshot) validate(origin string, backup []byte) error {
 	}
 	var accounts []struct {
 		Subject    string
-		TOTPSecret string `json:"totp_secret"`
+		TOTPSecret *string `json:"totp_secret"`
 	}
 	if json.Unmarshal(a.Data.Accounts, &accounts) != nil || len(accounts) == 0 {
 		return invalid
 	}
+	needPasskey := map[string]bool{}
 	for _, row := range accounts {
-		ct, err := hex.DecodeString(strings.TrimPrefix(row.TOTPSecret, "\\x"))
-		if err != nil || row.Subject == "" {
+		if row.Subject == "" {
+			return invalid
+		}
+		if row.TOTPSecret == nil {
+			needPasskey[row.Subject] = true
+			continue
+		}
+		ct, err := hex.DecodeString(strings.TrimPrefix(*row.TOTPSecret, "\\x"))
+		if err != nil {
 			return invalid
 		}
 		seed, err := box.Open(nil, nil, ct, []byte(row.Subject))
@@ -119,6 +127,7 @@ func (a authSnapshot) validate(origin string, backup []byte) error {
 		}
 	}
 	var keys []struct {
+		Subject    string
 		ID         string `json:"credential_id"`
 		Credential webauthn.Credential
 	}
@@ -126,10 +135,14 @@ func (a authSnapshot) validate(origin string, backup []byte) error {
 		return invalid
 	}
 	for _, k := range keys {
+		delete(needPasskey, k.Subject)
 		id, err := hex.DecodeString(strings.TrimPrefix(k.ID, "\\x"))
 		if err != nil || len(id) == 0 || !bytes.Equal(id, k.Credential.ID) || len(k.Credential.PublicKey) == 0 {
 			return invalid
 		}
+	}
+	if len(needPasskey) > 0 {
+		return invalid
 	}
 	return nil
 }
